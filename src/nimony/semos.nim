@@ -705,9 +705,8 @@ proc makePluginCache(dir: string) =
     quit "FAILURE: cannot create directory " & dir
 
 proc pluginCompileCmd(config: NifConfig; cacheDir: string): string =
-  ## The invocation a plugin sub-compile shares with the sem-only run the
-  ## validator needs: the cache, the search paths and the stdlib-configuration
-  ## opt-outs. The caller appends the command and the file.
+  ## The invocation of a plugin sub-compile: the cache, the search paths and the
+  ## stdlib-configuration opt-outs. The caller appends the command and the file.
   #
   # `--nimcache:<cacheDir>` keeps the sub-compile's intermediate NIF artefacts
   # in a per-plugin scratch dir so parallel test workers don't fight over
@@ -763,17 +762,14 @@ proc pluginCompileCmd(config: NifConfig; cacheDir: string): string =
     result.add " --parallelBuild:"
     result.add $config.parallelBuild
 
-proc runValidatorOnPlugin(config: NifConfig; nf, checkCache: string) =
-  ## Run the plugin validator on `nf` before compiling it. Skipped when
-  ## --novalidate was passed or when the validator binary is not available
-  ## (a fresh clone before `hastur build validator` has run).
+proc pluginValidatorCmd(config: NifConfig; nf, cacheDir: string): string =
+  ## What runs the plugin validator on `nf`; nothing when `--novalidate` was
+  ## passed or when the validator binary is not available (a fresh clone before
+  ## `hastur build validator` has run).
   ##
-  ## The validator reads the *semchecked* module, so the plugin is first
-  ## semchecked into a scratch cache of its own -- `check`, so the sub-compile
-  ## stops after sem and never reaches code generation.
-  ##
-  ## A failing sem run is not reported here. It means the plugin does not
-  ## compile, and the build that follows says so with the real diagnostics.
+  ## The validator reads the *semchecked* module, so it comes after the build
+  ## and finds the module in the cache of that, `cacheDir`.
+  result = ""
   if config.noValidate: return
   let v = findTool("validator")
   if not os.fileExists(v):
@@ -781,19 +777,7 @@ proc runValidatorOnPlugin(config: NifConfig; nf, checkCache: string) =
          "; skipping plugin validation (build it with `hastur build validator` ",
          "or pass --novalidate to silence this)"
     return
-  makePluginCache checkCache
-  let checkCmd = pluginCompileCmd(config, checkCache) & " check " & quoteShell(nf)
-  # Captured, not inherited: on failure the build below reports the same
-  # diagnostics, and printing them twice would only obscure them.
-  var checkCode = 0
-  try:
-    # Positional, not `.exitCode`: nimony's own `execCmdEx` returns an unnamed
-    # tuple, and this module is compiled by nimony when it compiles itself.
-    checkCode = int(execCmdEx(checkCmd)[1])
-  except:
-    checkCode = -1
-  if checkCode != 0: return
-  exec quoteShell(v) & " --nimcache:" & quoteShell(checkCache) & " " & quoteShell(nf)
+  result = quoteShell(v) & " --nimcache:" & quoteShell(cacheDir) & " " & quoteShell(nf)
 
 func pluginDepFile*(exefile: string): string =
   ## The source files the last build of the plugin `exefile` read: inputs of
@@ -803,15 +787,13 @@ func pluginDepFile*(exefile: string): string =
 proc buildPluginInto(config: NifConfig; nf, exefile, scratch: string; depFile = "") =
   ## Build a plugin's `.nim` source `nf` as the executable `exefile`. Plugins
   ## import `lib/plugins.nim` and are compiled by Nimony itself. The
-  ## sub-compiles work in `<scratch>_d` (the build) and `<scratch>_v` (the
-  ## validator's sem-only run); the caller owns these directories. A non-empty
-  ## `depFile` receives the plugin's source files (`--depfile`).
+  ## sub-compile works in `<scratch>_d`; the caller owns this directory. A
+  ## non-empty `depFile` receives the plugin's source files (`--depfile`).
   ##
   ## The link target is a temporary sibling, never `exefile` itself, and it is
   ## moved into place as one operation once it is complete. Nothing ever opens
   ## the live path for writing: a process executing the old plugin keeps its
   ## inode, and one starting afterwards sees a complete file.
-  runValidatorOnPlugin(config, nf, scratch & "_v")
   let cacheDir = scratch & "_d"
   makePluginCache cacheDir
   # The temp suffix goes before the extension, never after it: nifasm's PE
@@ -828,6 +810,10 @@ proc buildPluginInto(config: NifConfig; nf, exefile, scratch: string; depFile = 
   cmd.add " c "
   cmd.add quoteShell(nf)
   exec cmd
+  let validate = pluginValidatorCmd(config, nf, cacheDir)
+  if validate.len > 0 and execShellCmd(validate) != 0:
+    vfsRemove staging
+    quit "FAILURE: " & validate
   if not vfsMoveInto(staging, exefile):
     vfsRemove staging   # no `.tmp.NNN` litter
     quit "FAILURE: cannot install plugin executable " & exefile
@@ -844,14 +830,13 @@ proc ensurePlugin(config: NifConfig; nf, exefile: string) =
   ## The lazy fallback for a plugin the build graph did not provide: a
   ## `{.plugin.}` pragma nifler could not see, or a hand-driven `nimsem m`.
   ## Several nimsem processes may get here for the same plugin at once, so it
-  ## shares nothing that could be corrupted: the sub-compiles run in throwaway
-  ## per-process caches, and the executable is installed atomically. The
+  ## shares nothing that could be corrupted: the sub-compile runs in a throwaway
+  ## per-process cache, and the executable is installed atomically. The
   ## worst case of a collision is a redundant compile.
   if not needsRecompile(nf, exefile): return
   let scratch = atomicTempPath(exefile)
   buildPluginInto(config, nf, exefile, scratch)
   vfsRemoveTree scratch & "_d"
-  vfsRemoveTree scratch & "_v"
 
 proc writeFileIfChanged*(file, content: string) {.canRaise.} =
   if os.fileExists(file) and readFile(file) == content:
