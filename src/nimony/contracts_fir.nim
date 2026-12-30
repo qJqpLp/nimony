@@ -2379,7 +2379,7 @@ proc impliesHere(c: var FirContext; fact: LeXplusC): bool =
   # but only once the declared range takes part in the closure as facts.
   result = false
   if c.declaredRange.len > 0:
-    var extended = c.facts
+    var extended = snapshotFacts(c.facts)
     for v, r in c.declaredRange:
       extended.add query(VarId(0), v, -r.lo)
       extended.add query(v, VarId(0), r.hi)
@@ -2390,7 +2390,7 @@ proc impliesNoWrap(c: var FirContext; fact: LeXplusC): bool =
   ## the chain `i <= s.len - 1`, `s.len <= high(int)` is what keeps `i + 1`
   ## from wrapping. Only the types of locations the facts mention can take part.
   if impliesHere(c, fact): return true
-  var extended = c.facts
+  var extended = snapshotFacts(c.facts)
   for v, r in c.declaredRange:
     extended.add query(VarId(0), v, -r.lo)
     extended.add query(v, VarId(0), r.hi)
@@ -3075,9 +3075,9 @@ proc operandRange(c: var FirContext; n: Cursor; lo, hi: var xint) =
     known.add query(VarId(0), v, -r.lo)
     known.add query(v, VarId(0), r.hi)
   let up = boundsFrom(known, v)                 # v <= 0 + d
-  if up.hasKey(VarId(0)): hi = up.getOrQuit(VarId(0))
+  hi = up.bound(VarId(0))
   let down = boundsFrom(known, v, reverse = true) # 0 <= v + d
-  if down.hasKey(VarId(0)): lo = -down.getOrQuit(VarId(0))
+  lo = -down.bound(VarId(0))
 
 proc rightHandSide(c: var FirContext; pc: var Cursor; fact: var LeXplusC;
                    call: var CallContext): bool =

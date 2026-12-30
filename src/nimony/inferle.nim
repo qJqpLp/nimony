@@ -9,6 +9,7 @@
 
 import std/[assertions, tables, hashes]
 import xints
+include ".." / lib / compat2
 
 type
   VarId* = distinct int32  # convention: VarId(0) is always the constant 0!
@@ -337,37 +338,117 @@ proc simpleImplies(facts: Facts; v: LeXplusC): bool =
   Use Bellman-Ford for shortest path (handles negative weights).
 ]#
 
-proc boundsFrom*(facts: Facts; v: VarId; reverse = false): Table[VarId, xint] =
-  ## For every `x` a chain of facts connects `v` to, the tightest `c` found
-  ## with `v <= x + c` (with `reverse`: `x <= v + c`). Each entry is the weight
-  ## of an actual chain, so it is implied even where the search stops before it
-  ## converges — contradictory facts form a negative cycle.
-  result = initTable[VarId, xint]()
-  result[v] = createXint(0'i64)
+type
+  Bounds* = object
+    ## What `boundsFrom` found: a bound for each location reached. The prover
+    ## makes one for nearly every question it is asked and looks into it for
+    ## both ends of every fact, so this is an open-addressing table with
+    ## nothing but that in it: a power of two of slots, at most half of them
+    ## in use, `FreeSlot` in the free ones.
+    keys: seq[VarId]
+    vals: seq[xint]
+    len: int
+
+const
+  FirstBoundsCap = 16 # the average search reaches 7 locations
+  FreeSlot = VarId(low(int32))
+
+func slotOf(b: Bounds; v: VarId): int {.inline.} =
+  ## Where `v` is, or the free slot where it belongs.
+  let mask = b.keys.len - 1
+  # Symbols are numbered in sequence and derived locations downwards from -2,
+  # so the low bits alone spread them well.
+  result = int(v) and mask
+  while b.keys[result] != v and b.keys[result] != FreeSlot:
+    result = (result + 1) and mask
+
+func initBounds(cap: int): Bounds =
+  result = Bounds(keys: newSeq[VarId](cap), vals: newSeq[xint](cap), len: 0)
+  for i in 0 ..< cap: result.keys[i] = FreeSlot
+
+func putNew(b: var Bounds; v: VarId; c: xint) =
+  ## Adds `v`, which is not in `b` yet.
+  if (b.len + 1) * 2 > b.keys.len:
+    var bigger = initBounds(b.keys.len * 2)
+    for i in 0 ..< b.keys.len:
+      if b.keys[i] != FreeSlot:
+        let at = slotOf(bigger, b.keys[i])
+        bigger.keys[at] = b.keys[i]
+        bigger.vals[at] = b.vals[i]
+    bigger.len = b.len
+    b = bigger
+  let at = slotOf(b, v)
+  b.keys[at] = v
+  b.vals[at] = c
+  inc b.len
+
+func hasKey*(b: Bounds; v: VarId): bool {.inline.} =
+  b.keys[slotOf(b, v)] == v
+
+func bound*(b: Bounds; v: VarId): xint {.inline.} =
+  ## The bound found for `v`, NaN if no chain reaches it.
+  let at = slotOf(b, v)
+  result = if b.keys[at] == v: b.vals[at] else: createNaN()
+
+iterator pairs*(b: Bounds): (VarId, xint) =
+  for i in 0 ..< b.keys.len:
+    if b.keys[i] != FreeSlot: yield (b.keys[i], b.vals[i])
+
+proc search(facts: Facts; v: VarId; reverse: bool;
+            target: VarId; enough: xint): Bounds =
+  ## `boundsFrom`, which may stop as soon as `target` is known to have a bound
+  ## of at most `enough`: bounds only ever get tighter. `InvalidVarId` as the
+  ## `target` never stops it.
+  result = initBounds(FirstBoundsCap)
+  result.putNew v, createXint(0'i64)
   let maxIter = max(facts.x.len, 1) * 2  # enough for longest path
   for i in 0 ..< maxIter:
     # A tightest chain visits nothing twice, so after one round for each location
     # reached only contradictory facts still improve a bound.
     if i > result.len: break
     var changed = false
-    for f in facts.x:
-      let src = if reverse: f.b else: f.a
-      let dst = if reverse: f.a else: f.b
-      if src in result:
-        let newDist = result.getOrDefault(src) + f.c
+    for k in 0 ..< facts.x.len:
+      let src = if reverse: facts.x[k].b else: facts.x[k].a
+      let s = slotOf(result, src)
+      if result.keys[s] == src:
+        let dst = if reverse: facts.x[k].a else: facts.x[k].b
+        let newDist = result.vals[s] + facts.x[k].c
         # A sum past `xint`'s range bounds nothing. Recording it anyway would
         # be worse than useless: NaN compares false against everything, so a
         # real, tighter chain found later could never replace it — and which
         # chain is found first depends on the order of the facts.
         if newDist.isNaN: continue
-        if dst notin result or newDist < result.getOrDefault(dst):
-          result[dst] = newDist
+        let d = slotOf(result, dst)
+        if result.keys[d] != dst:
+          result.putNew dst, newDist
           changed = true
+        elif newDist < result.vals[d]:
+          result.vals[d] = newDist
+          changed = true
+        else:
+          continue
+        if dst == target and newDist <= enough: return
     if not changed: break
 
+proc boundsFrom*(facts: Facts; v: VarId; reverse = false): Bounds =
+  ## For every `x` a chain of facts connects `v` to, the tightest `c` found
+  ## with `v <= x + c` (with `reverse`: `x <= v + c`). Each entry is the weight
+  ## of an actual chain, so it is implied even where the search stops before it
+  ## converges — contradictory facts form a negative cycle.
+  result = search(facts, v, reverse, InvalidVarId, createNaN())
+
 proc complexImplies(facts: Facts; v: LeXplusC): bool =
-  let dist = boundsFrom(facts, v.a)
-  result = v.b in dist and dist.getOrDefault(v.b) <= v.c
+  # Most questions are about a location that no fact bounds from the side asked
+  # for. A chain needs a fact that leaves `v.a` and one that arrives at `v.b`.
+  if v.a != v.b:
+    var leaves = false
+    var arrives = false
+    for f in facts.x:
+      if f.a == v.a: leaves = true
+      if f.b == v.b: arrives = true
+    if not (leaves and arrives): return false
+  let dist = search(facts, v.a, false, v.b, v.c)
+  result = dist.hasKey(v.b) and dist.bound(v.b) <= v.c
 
 proc intImplies(facts: Facts; v: LeXplusC): bool =
   simpleImplies(facts, v) or complexImplies(facts, v)
@@ -378,12 +459,13 @@ func nilOn(n: LeXplusC; y: VarId): LeXplusC = (if n.a == NilVarId: isNotNil(y) e
 proc equated(f: Facts; x: VarId): seq[VarId] =
   ## The locations the integer facts prove equal to `x`.
   result = @[]
-  let up = boundsFrom(f, x)
-  let down = boundsFrom(f, x, reverse = true)
-  for y, c in up:
-    if y notin [x, VarId(0)] and c <= createXint(0'i64) and y in down and
-        down.getOrDefault(y) <= createXint(0'i64):
-      result.add y
+  var above: seq[VarId] = @[]
+  for y, c in boundsFrom(f, x):
+    if y != x and y != VarId(0) and c <= createXint(0'i64): above.add y
+  if above.len > 0:
+    let down = boundsFrom(f, x, reverse = true)
+    for y in above:
+      if down.bound(y) <= createXint(0'i64): result.add y   # not so for NaN
 
 proc spreadNils*(f: var Facts; about = InvalidVarId) =
   ## Files each nil fact (about `about` only, if given) for every location the
@@ -491,14 +573,13 @@ proc tightest(f: Facts): Table[(VarId, VarId), xint] =
     if key notin result or x.c < result.getOrDefault(key):
       result[key] = x.c
 
-proc derivedBound(f: Facts; chains: var Table[VarId, Table[VarId, xint]];
+proc derivedBound(f: Facts; chains: var Table[VarId, Bounds];
                   a, b: VarId): xint =
   ## The tightest `c` a chain of `f` gives for `a <= b + c`, NaN if none does.
   ## `chains` caches `boundsFrom` per start: a join asks about the same `a`
   ## (the constant 0 above all) many times.
   if a notin chains: chains[a] = boundsFrom(f, a)
-  let dist = chains.getOrDefault(a)
-  result = if b in dist: dist.getOrDefault(b) else: createNaN()
+  result = chains.getOrQuit(a).bound(b)
 
 proc join*(x, y: Facts): Facts =
   ## The facts that hold after a confluence of `x` and `y`: every bound one side
@@ -519,8 +600,8 @@ proc join*(x, y: Facts): Facts =
     if impliesNe(y, n): result.ne.add n
   let bx = tightest(x)
   let by = tightest(y)
-  var chainsX = initTable[VarId, Table[VarId, xint]]()
-  var chainsY = initTable[VarId, Table[VarId, xint]]()
+  var chainsX = initTable[VarId, Bounds]()
+  var chainsY = initTable[VarId, Bounds]()
   for key, c in bx:
     if key in by:
       result.x.add LeXplusC(a: key[0], b: key[1], c: max(c, by.getOrDefault(key)))
