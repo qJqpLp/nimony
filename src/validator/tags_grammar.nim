@@ -269,7 +269,7 @@ proc tryMatchSpec*(children: openArray[ChildKind]; spec: TagSpec): seq[string] =
   if spec.isVarargs:
     return @[]
 
-  var specSlots = spec.children
+  template specSlots: untyped = spec.children
   let childCount = children.len
 
   var minSlots = 0

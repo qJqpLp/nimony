@@ -193,8 +193,14 @@ proc tagName(c: Cursor): string =
 # Matching
 # ---------------------------------------------------------------------------
 
+const MaxTypeSlot = 7
+
+type ChildIndices = set[0..MaxTypeSlot]
+  ## Which children of a tag are types: a value, because there is one for every
+  ## node of the module.
+
 proc collectChildKinds(parent: Cursor; preferStmtContext: bool;
-                       typeSlots: HashSet[int]; allKidsType: bool;
+                       typeSlots: ChildIndices; allKidsType: bool;
                        outKinds: var seq[ChildKind]) =
   ## Walks the children of `parent` (which must point at ParLe) and appends
   ## their classifications to `outKinds`. Does not recurse into children.
@@ -202,7 +208,7 @@ proc collectChildKinds(parent: Cursor; preferStmtContext: bool;
   var c = sub(parent) # past the ParLe; bound the walk to the children
   var idx = 0
   while c.hasMore:
-    let inTypeSlot = allKidsType or (idx in typeSlots)
+    let inTypeSlot = allKidsType or (idx <= MaxTypeSlot and idx in typeSlots)
     outKinds.add classifyCursor(c, preferStmtContext, inTypeSlot)
     skip c
     inc idx
@@ -252,36 +258,36 @@ proc typeCtxSet(): HashSet[string] =
 
 let typeCtxTagSet = typeCtxSet()
 
-proc typeChildIndices(parentTag: string): seq[int] =
+proc typeChildIndices(parentTag: string): ChildIndices =
   ## Returns the child indices whose slot is a type (`T`) for a given parent
   ## tag. Used to decide whether to descend into type context.
   case parentTag
   # Declarations `(<kind> D E P T .X)` or `(<kind> D P T .X)`:
   of "var", "let", "const", "gvar", "tvar", "glet", "tlet", "cursor", "patternvar",
      "result", "typevar", "staticTypevar", "staticParam", "param", "fld", "gfld":
-    @[3]
+    {3}
   of "efld":
-    @[3]
+    {3}
   # `(type D E TV P BODY)` — BODY (slot 4) is a type:
   of "type":
-    @[4]
+    {4}
   # `(proc D E Pattern TV Params T P Effects Body)` and the other routine
   # kinds — T (slot 5) is a type:
   of "proc", "func", "iterator", "converter", "method", "template", "macro":
-    @[5]
+    {5}
   # `(object .T (fld ...)*)`:
   of "object":
-    @[0]
+    {0}
   # `(rangetype T X X)`, `(set T)`, `(sink T)`, `(lent T)`, `(uarray T)`:
   of "rangetype", "set", "sink", "lent", "uarray", "typedesc",
      "ptr", "ref", "mut", "out", "distinct", "flexarray", "aptr", "varargs":
-    @[0]
+    {0}
   # `(array T T)`:
   of "array":
-    @[0, 1]
+    {0, 1}
   # `(proctype . (params...) T P)` / `(itertype . (params...) T)`:
   of "proctype", "itertype":
-    @[2]
+    {2}
   # typed operators and conversions whose first child is a type:
   of "cast", "conv", "hconv", "dconv", "baseobj",
      "add", "sub", "mul", "div", "mod", "shr", "shl", "ashr",
@@ -295,11 +301,11 @@ proc typeChildIndices(parentTag: string): seq[int] =
      "nil", "inf", "neginf", "nan",
      "internalTypeName", "internalFieldPairs", "fields", "fieldpairs",
      "envp":
-    @[0]
+    {0}
   of "is", "instanceof":
-    @[1]
+    {1}
   else:
-    @[]
+    {}
 
 proc kindMarkerSlot(parentTag: string; childIdx: int): bool =
   ## Returns true if `childIdx` of `parentTag` is the "export / kind marker"
@@ -364,9 +370,7 @@ proc checkParLe(ctx: var ValidatorCtx; c: var Cursor;
   let allKidsType = tag in alwaysTypeParents
   let propagate = tag in propagatesType
   let kidsTypeByThisTag = allKidsType or (propagate and inType)
-  let typeIdxSeq = if kidsTypeByThisTag: newSeq[int]() else: typeChildIndices(tag)
-  var typeSlots: HashSet[int] = initHashSet[int]()
-  for i in typeIdxSeq: typeSlots.incl i
+  let typeSlots: ChildIndices = if kidsTypeByThisTag: {} else: typeChildIndices(tag)
 
   # Collect children classification once (shared between overlays and main
   # grammar), with per-slot type-context awareness.
@@ -394,7 +398,7 @@ proc checkParLe(ctx: var ValidatorCtx; c: var Cursor;
     if matchesPragmaContext(tag, kinds, isPragmaKind):
       matched = true
   if not matched and tag in grammar:
-    for form in grammar[tag]:
+    for form in items(grammar.getOrQuit(tag)):
       let errs = tryMatchSpec(kinds, form)
       if errs.len == 0:
         matched = true
@@ -410,7 +414,7 @@ proc checkParLe(ctx: var ValidatorCtx; c: var Cursor;
   var child = sub(c) # bound the walk to this subtree's children
   var idx = 0
   while child.hasMore:
-    let childInType = kidsTypeByThisTag or (idx in typeSlots)
+    let childInType = kidsTypeByThisTag or (idx <= MaxTypeSlot and idx in typeSlots)
     checkTree(ctx, child, tag, idx, childInType)
     inc idx
   discard ctx.parents.pop()
