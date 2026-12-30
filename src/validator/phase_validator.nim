@@ -34,9 +34,13 @@ const
   rawTagsMd = staticRead("../../doc/tags.md")
   ## The grammar for Nimony/Leng tags; single source of truth.
 
-let
-  grammar* = parseTagsMdFromString(rawTagsMd)
+when defined(nimony):
+  let grammar* = parseTagsMdFromString(rawTagsMd)
     ## Parsed form of `doc/tags.md`.
+else:
+  const grammar* = parseTagsMdFromString(rawTagsMd)
+    ## Parsed form of `doc/tags.md`, when the compiler is built: each run of
+    ## nimsem would parse it again.
 
 # ---------------------------------------------------------------------------
 # Phase description
