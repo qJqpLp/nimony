@@ -194,13 +194,6 @@ proc newNifModule(infile: string): NifModule =
                      private: initOrderedTable[string, NifIndexEntry]())
   discard nifreader.processDirectives(result.reader)
   result.rootInfo = peekRootInfo(result.reader, pool)
-func addEmbeddedIndex(public, private: var OrderedTable[string, NifIndexEntry];
-                      embedded: OrderedTable[string, NifIndexEntry]) =
-  for k, v in embedded:
-    if v.vis == Exported:
-      public[k] = v
-    else:
-      private[k] = v
 
 proc loadModuleContent*(infile: string; owningBuf: var TokenBuf; paths: openArray[string]): Cursor =
   ## Load a module's content into owningBuf and return a cursor to it.
@@ -258,10 +251,7 @@ proc load*(suffix: string): NifModule =
     let infile = suffixToNif suffix
     result = newNifModule(infile)
     result.index = default(NifIndex)
-    let embedded =
-      readEmbeddedIndex(result.reader)
-    if embedded.len > 0:
-      addEmbeddedIndex(result.public, result.private, embedded)
+    readEmbeddedIndex(result.reader, result.public, result.private)
     let indexName = infile.changeModuleExt(semIndexExt())
     result.index = readIndex(indexName)
     prog.mods[suffix] = result
@@ -610,10 +600,7 @@ proc setupProgram*(infile, outfile: string; owningBuf: var TokenBuf; hasIndex=fa
 
   if hasIndex:
     m.index = default(NifIndex)
-    let embedded =
-      readEmbeddedIndex(m.reader)
-    if embedded.len > 0:
-      addEmbeddedIndex(m.public, m.private, embedded)
+    readEmbeddedIndex(m.reader, m.public, m.private)
     let indexName = infile.changeModuleExt".s.idx.nif"
     m.index = readIndex(indexName)
 

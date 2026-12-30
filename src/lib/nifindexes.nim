@@ -278,9 +278,9 @@ proc readIndex*(indexName: string): NifIndex =
       else:
         skip n
 
-proc readEmbeddedIndex*(r: var Reader): OrderedTable[string, NifIndexEntry] =
-  ## Reader-based twin of the classic streaming version (mirrors
-  ## `foreignmodules.readEmbeddedIndex`, but keeps visibility). Ordered because
+proc readEmbeddedIndex*(r: var Reader; exported, hidden: var OrderedTable[string, NifIndexEntry]) =
+  ## Adds the module's declarations to the table of their visibility (compare
+  ## `foreignmodules.readEmbeddedIndex`, which drops that). Ordered because
   ## the overload sets built from it are iterated in table order, and a plain
   ## `Table` does not agree with itself across builds of the compiler: nimony's
   ## `Table` keeps its payload in a `seq` and iterates it in insertion order,
@@ -292,7 +292,6 @@ proc readEmbeddedIndex*(r: var Reader): OrderedTable[string, NifIndexEntry] =
   ## its parent stack with it — a decl whose file switch sits on an ancestor
   ## node (e.g. code from an `include` file) would otherwise resolve file-less
   ## relative infos to the module's own file.
-  result = initOrderedTable[string, NifIndexEntry]()
   let indexPos = indexStartsAt(r)
   if indexPos <= 0: return
   let contentPos = offset(r)
@@ -324,7 +323,9 @@ proc readEmbeddedIndex*(r: var Reader): OrderedTable[string, NifIndexEntry] =
         if t.tk == IntLit:
           let off = int(decodeInt t) + previousOffset
           if key.len > 0:
-            result[key] = NifIndexEntry(offset: off, parentInfo: parentInfo, vis: vis)
+            let entry = NifIndexEntry(offset: off, parentInfo: parentInfo, vis: vis)
+            if vis == Exported: exported[key] = entry
+            else: hidden[key] = entry
           previousOffset = off
         next(r, t)                             # closing `)`
         if t.tk == ParRi: next(r, t)
