@@ -62,7 +62,6 @@ proc indexFromNif*(infile: string) =
   parse(r, buf)
   rd.close(r)
   var n = beginRead buf
-  let root = n.info
   var converterIndexMap = default seq[(SymId, SymId)]
   var exports = default Table[string, HashSet[SymId]]  # Module suffix -> symbols to export in the module
 
@@ -101,7 +100,7 @@ proc indexFromNif*(infile: string) =
   var exportBuf = buildIndexExports(exports, infile)
 
   try:
-    createIndex infile, root, true,
+    createIndex infile, buf,
       IndexSections(
         converters: move converterIndexMap,
         exportBuf: exportBuf)
