@@ -4,7 +4,7 @@
 # See the file "license.txt", included in this
 # distribution, for details about the copyright.
 
-import std / [formatfloat]
+import std / [formatfloat, math]
 
 import bitabs, nifreader, nifpools
 
@@ -34,7 +34,14 @@ proc updateAtom(dest: var Sha1State; n: Cursor) =
   elif n.isUIntLit:
     update(dest, " "); update(dest, $n.uintVal)
   elif n.isFloatLit:
-    update(dest, " "); update(dest, $n.floatVal)
+    # What is hashed is the module as its file has it, where a float that is no
+    # number is a tree of its own (`nifcoreparse.emitFloatLit`).
+    case classify(n.floatVal)
+    of fcInf: update(dest, "(inf)")
+    of fcNegInf: update(dest, "(neginf)")
+    of fcNan: update(dest, "(nan)")
+    else:
+      update(dest, " "); update(dest, $n.floatVal)
   elif n.isStringLit:
     update(dest, " "); update(dest, pool.strings[n.strId])
   elif n.isCharLit:

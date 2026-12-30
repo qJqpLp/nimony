@@ -241,13 +241,12 @@ proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string) =
     # a small module's `(stmts` is sealed; the insert cannot widen it itself:
     widenSealed dest, 0, importBuf.len
   onRaiseQuit writeFile(dest, outfile)
-  let root = readonlyCursorAt(dest, 0).info
   var sections = IndexSections(
     converters: move c.converterIndexMap,
     exportBuf: buildIndexExports(c),
     importedChecksums: importedChecksums(c))
   initProcSections(c, sections)
-  onRaiseQuit createIndex(outfile, root, true, sections)
+  onRaiseQuit createIndex(outfile, dest, sections)
   writeNewDepsFile c, outfile
 
 proc phaseX(c: var SemContext; dest: var TokenBuf; n: Cursor; x: SemPhase) =

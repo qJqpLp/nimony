@@ -173,8 +173,8 @@ proc execHexer*(cmd: string) =
 proc hexertests*(overwrite: bool) =
   let mod1 = "tests/hexer/mod1"
   let helloworld = "tests/hexer/hexer_helloworld"
-  createIndex helloworld & ".nif", false, NoLineInfo
-  createIndex mod1 & ".nif", false, NoLineInfo
+  createIndex helloworld & ".nif"
+  createIndex mod1 & ".nif"
   execHexer "c " & mod1 & ".nif"
   execHexer "c " & helloworld & ".nif"
   execLengc " c -r " & mod1 & ".c.nif " & helloworld & ".c.nif"

@@ -139,7 +139,15 @@ proc getSymbolSection(tag: TagId; values: seq[(SymId, SymId)]): TokenBuf =
 
   result.addParRi()
 
-proc createIndex*(infile: string; root: NifLineInfo; buildChecksum: bool; sections: IndexSections) {.canRaise.} =
+proc interfaceChecksum(content: var TokenBuf; importedChecksums: seq[string]): string =
+  var checksum = newSha1State()
+  processForChecksum(checksum, content)
+  for cs in importedChecksums:
+    checksum.update cs
+  let final = SecureHash checksum.finalize()
+  result = $final
+
+proc writeIndex(infile, checksum: string; sections: IndexSections) {.canRaise.} =
   # Mirror the doc-mode cache split: `foo.sc.nif` → `foo.sc.idx.nif`, the regular
   # `foo.s.nif` → `foo.s.idx.nif`. Keeps both populations valid in parallel.
   let isDocMode = infile.endsWith(".sc.nif")
@@ -167,20 +175,8 @@ proc createIndex*(infile: string; root: NifLineInfo; buildChecksum: bool; sectio
     content.add toString(initBuf)
     content.add "\n"
 
-  if buildChecksum:
-    var r = nifreader.open(infile)
-    var buf = createTokenBuf()
-    nifcoreparse.parse(r, buf)
-    # Close eagerly: the reader mmaps `infile`, and a leaked mapping keeps the
-    # file locked on Windows — a later rewrite of the same file (e.g. repeated
-    # `runEval` const folds writing the same tco<hash>.p.nif) then fails.
-    nifreader.close(r)
-    var checksum = newSha1State()
-    processForChecksum(checksum, buf)
-    for cs in sections.importedChecksums:
-      checksum.update cs
-    let final = SecureHash checksum.finalize()
-    content.add "(checksum \"" & $final & "\")"
+  if checksum.len > 0:
+    content.add "(checksum \"" & checksum & "\")"
   content.add "\n)\n"
   # The module's interface file (doc/internals/ic.md): importers' nimsem and
   # hexer depend on this file, not on `.s.nif`. When a module's interface and
@@ -193,8 +189,15 @@ proc createIndex*(infile: string; root: NifLineInfo; buildChecksum: bool; sectio
   if existingContent != content:
     vfsWrite(indexName, content)
 
-proc createIndex*(infile: string; buildChecksum: bool; root: NifLineInfo) {.canRaise.} =
-  createIndex(infile, root, buildChecksum, IndexSections())
+proc createIndex*(infile: string; module: var TokenBuf; sections: IndexSections) {.canRaise.} =
+  ## The index file of `infile`, with the checksum of its interface. `module` is
+  ## what was written to `infile` or read from it: whoever needs the index of a
+  ## module has just had it in memory, so it is not parsed for this once more.
+  writeIndex(infile, interfaceChecksum(module, sections.importedChecksums), sections)
+
+proc createIndex*(infile: string) {.canRaise.} =
+  ## An index without a checksum.
+  writeIndex(infile, "", IndexSections())
 
 type
   IndexVisibility* = enum
@@ -335,6 +338,6 @@ proc readEmbeddedIndex*(r: var Reader): OrderedTable[string, NifIndexEntry] =
 when isMainModule:
   import std / [os]
   try:
-    createIndex paramStr(1), false, NoLineInfo
+    createIndex paramStr(1)
   except:
     quit "createIndex failed"
