@@ -1,0 +1,11 @@
+while 3
+for 3
+nested 6
+yields 3
+reassigned 5
+kept dup 2
+destroy 2
+5
+end
+destroy 1
+destroy 2

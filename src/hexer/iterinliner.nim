@@ -549,11 +549,17 @@ proc inlineForBody(e: var EContext; dest: var TokenBuf; c: var Cursor;
                      TemplateS, TypeS, PragmasS}:
     copyFreshened(e, dest, c, mapping)
   else:
+    # `let x {.cursor.} = y` becomes `cursor x = y` here as well as in
+    # `transformStmt`, which never sees the body of a `for`.
+    let isCursor = c.stmtKind in {VarS, LetS, PatternvarS} and
+      hasPragma(asLocal(c).pragmas, CursorP)
+    let before = dest.len
     dest.addParLe(c.cursorTagId, c.info)
     c.into:
       while c.hasMore:
         inlineForBody(e, dest, c, mapping)
       dest.addParRi(c.endInfo)
+    if isCursor: setTagAt(dest, before, cast[TagId](CursorS))
 
 proc emitForBody(e: var EContext; dest: var TokenBuf; body: Cursor;
                  mapping: var BodyMapping; prefix: TokenBuf) =
